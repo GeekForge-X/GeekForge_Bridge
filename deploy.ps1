@@ -1,7 +1,7 @@
 ﻿# GeekForge Hub Windows 部署脚本：只上传安装所需文件，不执行板端安装。
 param(
     [string]$SshTarget = "geekforge@192.168.31.45",
-    [string]$RemoteDir = "/home/geekforge/GeekForge"
+    [string]$RemoteDir = "/home/geekforge/GeekForge_Bridge"
 )
 
 $ErrorActionPreference = "Stop"
