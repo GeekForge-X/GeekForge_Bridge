@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68,<82", "wheel>=0.41,<1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geekforge-client"
+version = "2.0.0"
+description = "GeekForge Unix Socket client"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools]
+packages = ["gf_client"]
+package-dir = {gf_client = "."}
