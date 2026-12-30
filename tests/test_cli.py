@@ -84,15 +84,16 @@ class ConsoleTests(unittest.TestCase):
         return result, out.getvalue(), err.getvalue()
 
     def test_help_and_deleted_commands(self):
-        """十四个一级命令都提供 -h，并拒绝旧命令。"""
-        self.assertEqual(len(HELP), 14)
+        """全部一级命令都提供 -h，并拒绝旧命令和未注册的总入口。"""
+        self.assertEqual(len(HELP), 17)
+        self.assertTrue({"wifi", "ap", "startup"} <= HELP.keys())
         self.assertIn("launcher", self.cli()[1])
         for command in HELP:
             for flag in ("help", "-h"):
                 code, output, error = self.cli(command, flag)
                 self.assertEqual((code, error), (0, ""))
                 self.assertIn(command, output)
-        for command in ("status", "diagnose", "version", "tui", "turret"):
+        for command in ("status", "diagnose", "version", "tui", "turret", "setup"):
             self.assertNotEqual(self.cli(command)[0], 0)
 
     def test_device_and_config_commands(self):

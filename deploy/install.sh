@@ -17,7 +17,8 @@ command -v apt-get >/dev/null || die "找不到 apt-get"
 case "$source_dir/" in
     "$install_root/"*|"$config_root/"*) die "源码不能放在安装或配置目录内" ;;
 esac
-for path in pyproject.toml gf_agent/main.py gf_client/client.py gf_console/main.py \
+for path in pyproject.toml gf_agent/main.py gf_client/client.py \
+    gf_console/{main,system_menu,wifi,ap,startup}.py \
     configs/{default,wheel,track,turret}.ini deploy/{agent.ini,gf-agent.service}; do
     [[ -f $source_dir/$path ]] || die "缺少项目文件：$path"
 done
@@ -192,6 +193,9 @@ prepare="$stage/prepare/bin/python"
 "$prepare" -m pip install --upgrade --no-index --find-links "$stage/wheels" 'pip>=23,<27' 'setuptools>=68,<82' 'wheel>=0.41,<1'
 "$prepare" -m pip wheel --no-build-isolation --wheel-dir "$stage/wheels" "$stage/src"
 "$prepare" -m pip install --no-index --find-links "$stage/wheels" 'geekforge-host==2.0.0'
+for menu in wifi ap startup; do
+    "$stage/prepare/bin/gf" "$menu" --help >/dev/null
+done
 mkdir -- "$stage/configs"
 cp -- "$source_dir"/configs/*.ini "$stage/configs/"
 cp -- "$source_dir/deploy/agent.ini" "$stage/agent.ini"

@@ -8,12 +8,15 @@ from rich.console import Console
 from gf_agent.settings import load_settings
 from gf_client import GeekForgeClient, GeekForgeError
 
-from . import config, device, display, motor, servo, syntax
+from . import ap, config, device, display, motor, servo, startup, syntax, wifi
 
 # ============================================================
 # 1. 全局和命令帮助
 # ============================================================
 HELP = {
+    "wifi": "交互管理 wlan0，扫描、连接和管理已保存的 WiFi。",
+    "ap": "交互管理 ap0 热点、频段、密码及开机自启动。",
+    "startup": "交互管理以 geekforge 用户执行的 Shell 启动项。",
     "help": "显示全局帮助，也可用 -h。",
     "info": "查看整机运行信息。可用 info print 20Hz（1～50Hz，默认 10Hz）。",
     "stop": "撤销所有目标和定时，发出安全值。查询帮助用 stop -h。",
@@ -86,6 +89,12 @@ def main(argv=None):
         return 0
     client = None
     try:
+        system_menus = {"wifi": wifi.run, "ap": ap.run, "startup": startup.run}
+        if command in system_menus:
+            if args:
+                raise ValueError(f"{command} 不接受参数")
+            system_menus[command]()
+            return 0
         settings = load_settings(overrides={"socket": parsed.socket, "configs": parsed.configs})
         directory = Path(settings["configs"])
         client = GeekForgeClient(settings["socket"])
