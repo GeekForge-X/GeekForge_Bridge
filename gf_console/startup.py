@@ -16,9 +16,10 @@ MARKER = "# Managed by gf startup"
 RUN_USER = "geekforge"
 MODES = {"simple": "常驻运行", "oneshot": "开机执行一次"}
 OPTIONS = (
-    "添加启动项", "删除启动项", "开启开机自启动", "关闭开机自启动",
-    "立即启动", "停止运行", "重启服务", "查看运行日志", "查看启动项详情",
+    "添加启动项", "删除启动项", "开启自启", "关闭自启",
+    "立即启动", "停止运行", "重启服务", "查看日志", "查看详情",
 )
+GROUPS = (("启动项管理", (1, 2, 3, 4)), ("运行控制", (5, 6, 7)), ("查看信息", (8, 9, 0)))
 
 
 def unit_name(name):
@@ -142,9 +143,15 @@ def ensure_available(unit):
     if (
         os.path.lexists(UNIT_DIR / unit) or info.get("LoadState") != "not-found"
         or info.get("DropInPaths") or info.get("ActiveState") != "inactive"
-        or ui.command("systemctl", "list-unit-files", "--no-legend", "--no-pager", unit)
     ):
         raise ValueError("同名服务或覆盖配置已存在，不能注册。")
+
+    # 部分 systemd 版本按名称查询无匹配时退出码为 1。完整查询成功后再精确比较首列。
+    unit_files = ui.command("systemctl", "list-unit-files", "--no-legend", "--no-pager")
+    for line in unit_files.splitlines():
+        columns = line.split(maxsplit=1)
+        if columns and columns[0] == unit:
+            raise ValueError("同名服务已存在，不能注册。")
 
 
 def create_unit(item):
@@ -213,49 +220,89 @@ def show_status():
             items.append(read_item(path))
         except (ValueError, OSError):
             continue
-    print(f"已注册 {len(items)} 项")
-    for number, item in enumerate(items, 1):
+    rows = []
+    for item in items:
         try:
-            state = status_text(item, verified_info(item))
+            status = status_text(item, verified_info(item))
+            running, _, boot = status.partition(" · 自启动 ")
+            rows.append((item.name, running, boot))
         except (OSError, ValueError) as error:
-            state = str(error)
-        print(f"启动项 {number} · {item.name}")
-        print("  ", state)
+            rows.append((item.name, "异常", "未知"))
+            ui.console.print(ui.Text(f"! {item.name} · {error}", ui.BAD))
+    service_table(rows)
     return items
 
 
+def service_table(rows):
+    """主列表不带编号，执行成功、重试和失败不计入已停止。"""
+    active = sum(status == "运行中" for _, status, _ in rows)
+    stopped = sum(status == "已停止" for _, status, _ in rows)
+    stopped_color = ui.MUTED
+    if stopped:
+        stopped_color = ui.WARN
+    gap = "    "
+    if ui.console.width < ui.WIDE:
+        gap = "  "
+    ui.console.print(ui.Text.assemble(
+        (f"已注册 {len(rows)}", ui.MUTED), (f"{gap}运行中 {active}", ui.GOOD),
+        (f"{gap}已停止 {stopped}", stopped_color),
+    ))
+    if not rows:
+        return
+    if ui.console.width < ui.COMPACT:
+        for name, running, boot in rows:
+            ui.console.print(ui.Text(name, "bold " + ui.MAIN))
+            ui.console.print(ui.Text.assemble(ui.state(running), "  ", ui.state(boot)))
+        return
+    if ui.console.width >= ui.WIDE:
+        ui.console.print()
+        table = ui.grid(None, None, None)
+        headers = ("服务名称", "运行状态", "开机自启动")
+    else:
+        status_width = 10
+        if any("重试" in status for _, status, _ in rows):
+            status_width = 14
+        table = ui.grid(None, status_width, 8)
+        headers = ("服务名称", "运行状态", "开机自启")
+    table.add_row(*(ui.Text(label, ui.MUTED) for label in headers))
+    for name, running, boot in rows:
+        table.add_row(ui.Text(name, "bold " + ui.MAIN), ui.state(running), ui.state(boot))
+    ui.console.print(table)
+
+
 def describe(item):
-    """展示注册摘要和详情共用的固定配置。"""
-    print("名称", item.name)
-    print("脚本", item.script)
-    print("工作目录", item.directory)
-    print("运行用户", RUN_USER)
-    print("运行模式", MODES[item.mode])
+    """详情和确认页保留完整路径与运行配置。"""
+    ui.facts(
+        ("启动项名称", item.name), ("运行模式", MODES[item.mode]),
+        ("脚本路径", item.script), ("工作目录", item.directory), ("运行用户", RUN_USER),
+    )
 
 
 def add_item():
     """逐步确认运行方式和两个独立选项，注册成功后再按需执行。"""
-    name = input("启动项名称（0 返回）：")
+    ui.header("添加启动项")
+    name = ui.ask("1/5 启动项名称（0 返回）")
     if name == "0":
         return
     ensure_available(unit_name(name))
-    script = input("Shell 脚本绝对路径（0 返回）：")
+    script = ui.ask("2/5 脚本绝对路径（0 返回）")
     if script == "0":
         return
     check_script(script)
-    print("[1] 常驻运行，主进程须前台运行")
-    print("[2] 开机执行一次")
-    mode = list(MODES)[ui.select_number("运行模式，0 返回", 2)]
+    ui.console.print(ui.Text("[1] 常驻运行，主进程须前台运行\n[2] 开机执行一次", ui.MUTED))
+    mode = list(MODES)[ui.select_number("3/5 运行模式，0 返回", 2)]
     item = StartupItem(name, script, mode)
-    enable = ui.select_number("开机自启动 1 是，2 否，0 返回", 2) == 0
-    start = ui.select_number("立即执行 1 是，2 否，0 返回", 2) == 0
+    enable = ui.select_number("4/5 开机自启 1 是，2 否，0 返回", 2) == 0
+    start = ui.select_number("5/5 立即执行 1 是，2 否，0 返回", 2) == 0
+    ui.header("确认启动项")
     describe(item)
     answers = {True: "是", False: "否"}
-    print(f"开机自启动 {answers[enable]} · 立即执行 {answers[start]}")
+    ui.facts(("开机自启动", answers[enable]), ("立即执行", answers[start]))
+    ui.rule()
     if not ui.confirm("确认注册以上启动项？"):
         return
     ui.privileged_module(__name__, "create", name, mode, script)
-    print("已注册", item.unit)
+    ui.result(f"{name} 已注册")
     if enable:
         manage(item, 3)
     if start:
@@ -268,26 +315,37 @@ def manage(item, number):
     if number == 2:
         if ui.confirm(f"停止、禁用并删除 {item.name}？\n将保留原始脚本。"):
             ui.privileged_module(__name__, "delete", item.name, item.mode, item.script)
-            print("已删除启动项。")
+            ui.result(f"{item.name} 已删除")
     elif number == 8:
-        print(ui.command("journalctl", "-u", item.unit, "-n", "30", "--no-pager", admin=True))
+        logs = ui.command("journalctl", "-u", item.unit, "-n", "30", "--no-pager", admin=True)
+        ui.console.print(ui.Text(str(logs) or "暂无日志", ui.MAIN))
     elif number == 9:
         describe(item)
-        print(status_text(item, info))
+        running, _, boot = status_text(item, info).partition(" · 自启动 ")
+        ui.facts(("运行状态", ui.state(running)), ("开机自启动", ui.state(boot)))
         if not Path(item.script).is_file():
-            print("脚本不存在、已移动或不可访问。")
+            ui.console.print(ui.Text("! 脚本不存在、已移动或不可访问。", ui.BAD))
     else:
         action = {3: "enable", 4: "disable", 5: "start", 6: "stop", 7: "restart"}[number]
         if number in (3, 5, 7):
             check_script(item.script)
         if number == 5 and info.get("ActiveState") == "active":
-            print("服务已启动，如需重新执行请选 7。")
+            ui.result("服务已启动，如需重新执行请选 7。", ui.WARN)
             return
         try:
             ui.control_service(action, item.unit)
         except OSError as error:
             raise ValueError(f"{error}\n请选 8 查看运行日志。") from None
-        print(status_text(item, verified_info(item)))
+        status = status_text(item, verified_info(item))
+        if number in (3, 4):
+            ui.result(f"{item.name} · {OPTIONS[number - 1]}成功")
+        elif "失败" in status:
+            ui.result(f"{item.name} · {status}", ui.BAD)
+        elif number in (5, 7) and status.startswith(("运行中", "执行成功")):
+            action_name = {5: "启动", 7: "重启"}[number]
+            ui.result(f"{item.name} · {action_name}成功")
+        else:
+            ui.result(f"{item.name} · {status}")
 
 
 def handle(number, items):
@@ -295,15 +353,24 @@ def handle(number, items):
     if number == 1:
         add_item()
     elif items:
+        title = OPTIONS[number - 1]
+        ui.header(title)
+        for index, entry in enumerate(items, 1):
+            ui.console.print(ui.Text.assemble((f"[{index}] ", ui.BRAND), entry.name))
+        ui.rule()
         item = items[ui.select_number("选择启动项，0 返回", len(items))]
+        if number in (8, 9):
+            ui.header(f"{title} · {item.name}")
         manage(item, number)
+        if number in (8, 9):
+            ui.back()
     else:
-        print("没有可选的启动项。")
+        ui.result("没有可选的启动项。", ui.WARN)
 
 
 def run():
     """进入启动项管理菜单。"""
-    ui.menu("开机启动管理", OPTIONS, show_status, handle)
+    ui.menu("开机启动管理", OPTIONS, GROUPS, show_status, handle)
 
 
 if __name__ == "__main__":

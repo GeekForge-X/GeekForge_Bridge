@@ -19,9 +19,10 @@ BANDS = {"g": "2.4G", "a": "5G"}
 CHANNELS = {"g": "6", "a": "36"}
 WARNING = "手机、SSH 或网页终端可能断开。"
 OPTIONS = (
-    "启动热点", "关闭热点", "重启热点", "切换至 2.4GHz", "切换至 5GHz",
-    "修改热点密码", "开启开机自启动", "关闭开机自启动", "查看已连接设备",
+    "启动热点", "关闭热点", "重启热点", "切换 2.4GHz", "切换 5GHz",
+    "修改密码", "开启自启", "关闭自启", "设备列表",
 )
+GROUPS = (("热点控制", (1, 2, 3)), ("热点配置", (4, 5, 6)), ("自启与设备", (7, 8, 9, 0)))
 
 
 def public_config():
@@ -130,7 +131,6 @@ def show_status():
     """分别显示服务、配置和实际无线状态，查询失败不推测运行参数。"""
     info = ui.service_info(UNIT)
     running, boot = ui.service_state(info)
-    print(f"热点 {running} · 自启动 {boot}")
     settings = {}
     try:
         try:
@@ -138,7 +138,7 @@ def show_status():
         except PermissionError:
             settings = json.loads(ui.privileged_module(__name__, "read"))
     except (OSError, ValueError) as error:
-        print(f"配置读取失败：{error}")
+        ui.console.print(ui.Text(f"! 配置读取失败：{error}", ui.BAD))
     name, band, channel = "", "--", "--"
     count = "0"
     if info.get("ActiveState") == "active":
@@ -146,20 +146,24 @@ def show_status():
             name, band, channel = radio_info(ui.command("iw", "dev", INTERFACE, "info"))
         except OSError as error:
             band, channel = "未知", "未知"
-            print(error)
+            ui.console.print(ui.Text(f"! {error}", ui.BAD))
         try:
             count = str(len(stations()))
         except OSError:
             count = "未知"
     configured_band = BANDS.get(settings.get("hw_mode"), "未知")
     configured_channel = settings.get("channel", "未知")
-    print("名称", name or settings.get("ssid", "未知"))
-    print("固定 IP", ADDRESS)
-    print(f"配置 {configured_band} · 信道 {configured_channel}")
-    print(f"实际 {band} · 信道 {channel}")
-    print("已连接设备", count)
+    actual = "未运行"
+    if channel != "--":
+        actual = f"{band} · 信道 {channel}"
+    ui.facts(
+        ("热点状态", ui.state(running)), ("开机自启", ui.state(boot)),
+        ("热点名称", name or settings.get("ssid", "未知")), ("固定 IP", ADDRESS),
+        ("配置", f"{configured_band} · 信道 {configured_channel}"), ("实际", actual),
+        ("已连接设备", f"{count} 台"),
+    )
     if channel not in ("--", "未知") and (configured_band, configured_channel) != (band, channel):
-        print("配置与实际不同，AP6256 可能跟随 wlan0 的信道。")
+        ui.console.print(ui.Text("! AP 可能跟随 STA (wlan0) 信道。", ui.WARN))
 
 
 # ==================== 菜单操作 ====================
@@ -176,40 +180,46 @@ def change_settings(number):
         action = "password"
     else:
         action = {4: "g", 5: "a"}[number]
-        print(f"设为 {BANDS[action]}，信道 {CHANNELS[action]}。")
-        print("实际信道可能跟随 wlan0。")
+        ui.facts(("频段", BANDS[action]), ("信道", CHANNELS[action]))
+        ui.console.print(ui.Text("实际信道可能跟随 wlan0。", ui.WARN))
         if not ui.confirm("备份并覆盖配置？将替换上次备份。"):
             return
     ui.privileged_module(__name__, action, stdin=password)
-    print("已保存，备份为 hostapd.conf.bak。")
+    ui.result(f"{OPTIONS[number - 1]} · 已保存，备份为 hostapd.conf.bak")
     if ui.service_info(UNIT).get("ActiveState") == "active":
-        if ui.confirm(f"立即重启热点生效？{WARNING}"):
+        if ui.confirm(f"配置已保存。立即重启热点生效？{WARNING}"):
             ui.control_service("restart", UNIT)
-            print("热点已重启。")
+            ui.result("热点已重启")
             return
-    print("下次启动热点时生效。")
+    ui.result("下次启动热点时生效。", ui.WARN)
 
 
 def handle(number, _entries):
     """启停与开机设置独立，不直接控制 DHCP。"""
+    if number in (2, 3, 4, 5, 6, 9):
+        ui.header(OPTIONS[number - 1])
     if number in (4, 5, 6):
         change_settings(number)
     elif number == 9:
         devices = stations()
-        print(f"已连接设备 {len(devices)} 台")
+        ui.console.print(ui.Text(f"已连接设备 {len(devices)} 台", ui.MUTED))
         for device in devices:
-            print(device)
+            ui.console.print(ui.Text(device, ui.MAIN))
+        ui.back()
     else:
         action = {1: "start", 2: "stop", 3: "restart", 7: "enable", 8: "disable"}[number]
         if number in (2, 3) and not ui.confirm(f"{OPTIONS[number - 1]}？{WARNING}"):
             return
         ui.control_service(action, UNIT)
-        print(f"{OPTIONS[number - 1]}成功。")
+        if number in (7, 8):
+            ui.result(f"热点已{OPTIONS[number - 1]}")
+        else:
+            ui.result(f"{OPTIONS[number - 1]}成功")
 
 
 def run():
     """进入热点管理菜单。"""
-    ui.menu(f"AP 热点 · {INTERFACE}", OPTIONS, show_status, handle)
+    ui.menu("AP 热点管理", OPTIONS, GROUPS, show_status, handle)
 
 
 if __name__ == "__main__":

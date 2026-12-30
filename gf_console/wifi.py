@@ -7,9 +7,9 @@ from . import system_menu as ui
 
 INTERFACE = "wlan0"
 OPTIONS = (
-    "扫描并连接 WiFi", "手动输入 WiFi 名称连接", "断开当前 WiFi",
-    "查看并连接已保存的 WiFi", "删除已保存的 WiFi", "设置 WiFi 自动连接", "刷新网络状态",
+    "扫描并连接", "手动连接", "断开连接", "已保存网络", "删除网络", "自动连接", "刷新状态",
 )
+GROUPS = (("网络连接", (1, 2, 3)), ("保存的网络", (4, 5, 6)), ("其他操作", (7, 0)))
 SWITCH_WARNING = "AP 可能跟随切换信道，SSH 或网页终端可能短暂断开。"
 
 
@@ -92,18 +92,37 @@ def show_status():
         "10": "未托管", "20": "不可用", "30": "已断开", "60": "等待密码",
         "100": "已连接", "110": "正在断开", "120": "连接失败",
     }
-    print("状态", states.get(code, "正在连接"))
+    connection = ui.state(states.get(code, "正在连接"))
     current = None
     if code == "100":
         current = next((point for point in access_points("no") if point.connected), None)
+    name, radio, signal = "--", "--", "--"
     if current:
-        print("WiFi", current.ssid)
-        print("IPv4", network_address())
-        print(f"信号 {current.signal}% · {current.band} · 信道 {current.channel}")
-    else:
-        print("WiFi --")
-        print("IPv4", network_address())
-        print("信号 -- · 实际频段 -- · 信道 --")
+        name = current.ssid
+        radio = f"{current.band} · 信道 {current.channel}"
+        signal = signal_text(current.signal, bar=True)
+    ui.facts(
+        ("连接状态", connection), ("无线接口", INTERFACE),
+        ("WiFi 名称", name), ("IPv4", network_address()),
+        ("频段", radio), ("信号", signal),
+    )
+
+
+def signal_text(signal, bar=False):
+    """百分比保留原值，字符条每格约 10%，颜色仅辅助比较。"""
+    if not signal.isdecimal():
+        return ui.Text("--", ui.MUTED)
+    percent = int(signal)
+    color = ui.BAD
+    if percent >= 70:
+        color = ui.GOOD
+    elif percent >= 40:
+        color = ui.WARN
+    meter = ""
+    if bar:
+        filled = min(10, (percent + 5) // 10)
+        meter = "█" * filled + "░" * (10 - filled) + " "
+    return ui.Text(f"{meter}{signal}%", color)
 
 
 def last_scan_ms(device_path):
@@ -117,14 +136,14 @@ def last_scan_ms(device_path):
 
 def scan():
     """列出本轮扫描的可选网络，不因扫描停止热点。"""
-    print("正在扫描，请稍候…")
+    ui.console.print(ui.Text("正在扫描，请稍候…", ui.MUTED))
     try:
         device_path = ui.command("nmcli", "-g", "GENERAL.DBUS-PATH", "device", "show", INTERFACE)
         previous = last_scan_ms(device_path)
         points = access_points("yes")
         if last_scan_ms(device_path) <= previous:
             # SSH 会话可能没有主动扫描权限，仅在没有更新时提权重试一次。
-            print("扫描未更新，尝试使用管理员权限重扫。")
+            ui.console.print(ui.Text("扫描未更新，尝试使用管理员权限重扫。", ui.WARN))
             points = access_points("yes", admin=True)
             if last_scan_ms(device_path) <= previous:
                 raise ValueError("扫描结果未更新，请稍后重试。")
@@ -132,11 +151,25 @@ def scan():
         raise ValueError(f"扫描失败：{error}") from None
     if not points:
         raise ValueError("未发现可用网络，可重试或手动输入名称。")
+    narrow = ui.console.width < ui.COMPACT
+    if narrow:
+        table = ui.grid(None)
+    else:
+        table = ui.grid(max(4, len(str(len(points))) + 2), None, 5, 4)
+        table.add_row(*(ui.Text(label, ui.MUTED) for label in ("编号", "WiFi 名称", "频段", "信号")))
     for number, point in enumerate(points, 1):
-        marker = ""
+        name = ui.Text(point.ssid, ui.MAIN)
         if point.connected:
-            marker = " [当前连接]"
-        print(f"[{number}] {point.ssid} · {point.band} {point.signal}%{marker}")
+            name = ui.Text("● " + point.ssid + " (当前)", ui.GOOD)
+        index = ui.Text(f"[{number}]", ui.BRAND)
+        strength = signal_text(point.signal)
+        if narrow:
+            table.add_row(ui.Text.assemble(index, f"  {point.band}  ", strength))
+            table.add_row(name)
+        else:
+            table.add_row(index, name, point.band, strength)
+    ui.console.print(table)
+    ui.rule()
     return points[ui.select_number("选择 WiFi，0 返回", len(points))]
 
 
@@ -173,8 +206,11 @@ def select_profile(saved):
         raise ValueError("没有已保存的 wlan0 WiFi。")
     for number, profile in enumerate(saved, 1):
         automatic = {"yes": "开", "no": "关"}.get(profile.autoconnect, profile.autoconnect)
-        print(f"[{number}] {profile.ssid} · 自动连接 {automatic}")
-        print(f"    配置 {profile.name} ({profile.uuid[:8]})")
+        ui.console.print(ui.Text.assemble(
+            (f"[{number}] ", ui.BRAND), profile.ssid, (f" · 自动连接 {automatic}", ui.MUTED),
+        ))
+        ui.console.print(ui.Text(f"    配置 {profile.name} ({profile.uuid[:8]})", ui.MUTED))
+    ui.rule()
     return saved[ui.select_number("选择配置，0 返回", len(saved))]
 
 
@@ -189,6 +225,7 @@ def connect(ssid, profile=None, point=None):
             profile = matches[0]
         elif matches:
             profile = select_profile(matches)
+    ui.header("连接 WiFi")
     if not ui.confirm(f"连接 {ssid}？\n{SWITCH_WARNING}"):
         return
     password_input = None
@@ -209,7 +246,7 @@ def connect(ssid, profile=None, point=None):
         ui.command("nmcli", "--wait", "45", *args, admin=True, stdin=password_input, timeout=60)
     except OSError as error:
         raise ValueError(f"连接失败，请检查密码、信号及已保存配置。\n{error}") from None
-    print("连接成功，IPv4", network_address())
+    ui.result(f"WiFi 连接成功 · IPv4 {network_address()}")
 
 
 # ==================== 菜单操作 ====================
@@ -217,11 +254,13 @@ def connect(ssid, profile=None, point=None):
 
 def handle(number, _entries):
     """断开仅作用于 wlan0，删除和自动连接仅按筛选后的 UUID 操作。"""
+    if number != 7:
+        ui.header(OPTIONS[number - 1])
     if number == 1:
         point = scan()
         connect(point.ssid, point=point)
     elif number == 2:
-        ssid = input("WiFi 名称（0 返回）：")
+        ssid = ui.ask("WiFi 名称（0 返回）")
         if ssid == "0":
             return
         if not 1 <= len(ssid.encode()) <= 32 or not ssid.isprintable():
@@ -230,7 +269,7 @@ def handle(number, _entries):
     elif number == 3:
         if ui.confirm("断开 wlan0 将中断使用该网络的 SSH 或网页终端。"):
             ui.command("nmcli", "device", "disconnect", INTERFACE, admin=True)
-            print("已断开 wlan0。")
+            ui.result("已断开 wlan0")
     elif number in (4, 5, 6):
         profile = select_profile(profiles())
         if number == 4:
@@ -238,7 +277,7 @@ def handle(number, _entries):
         elif number == 5:
             if ui.confirm(f"删除配置 {profile.name}？\n密码将清除，当前连接可能中断。"):
                 ui.command("nmcli", "connection", "delete", "uuid", profile.uuid, admin=True)
-                print("已删除配置。")
+                ui.result(f"已删除配置 {profile.name}")
         else:
             automatic = ("yes", "no")[ui.select_number("自动连接 1 开启，2 关闭，0 返回", 2)]
             if ui.confirm(f"保存 {profile.name} 的自动连接设置？"):
@@ -246,10 +285,9 @@ def handle(number, _entries):
                     "nmcli", "connection", "modify", "uuid", profile.uuid,
                     "connection.autoconnect", automatic, admin=True,
                 )
-                print("已更新自动连接设置。")
-    # 7 直接进入下一轮查询。
+                ui.result(f"{profile.name} 已更新自动连接设置")
 
 
 def run():
     """进入 WiFi 管理菜单。"""
-    ui.menu(f"WiFi · {INTERFACE}", OPTIONS, show_status, handle)
+    ui.menu("WiFi 管理", OPTIONS, GROUPS, show_status, handle)

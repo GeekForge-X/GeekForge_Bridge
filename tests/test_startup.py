@@ -101,6 +101,43 @@ class StartupTests(unittest.TestCase):
                 else:
                     manage.assert_not_called()
 
+    def test_first_registration(self):
+        """模拟板端无匹配时过滤查询退出 1，添加预检和创建都应使用完整列表。"""
+        list_command = ["systemctl", "list-unit-files", "--no-legend", "--no-pager"]
+
+        def list_units(argv, **kwargs):
+            """只在完整列表中返回名称相似的其他服务。"""
+            if argv == list_command:
+                return subprocess.CompletedProcess(argv, 0, f"{self.item.unit}.backup disabled\n")
+            self.assertEqual(argv, [*list_command, self.item.unit])
+            return subprocess.CompletedProcess(argv, 1, "")
+
+        with (
+            patch.object(ui, "service_info", side_effect=[self.missing, self.missing, self.loaded]),
+            patch.object(ui, "control_service") as control,
+            patch("subprocess.run", side_effect=list_units) as query,
+        ):
+            startup.ensure_available(self.item.unit)
+            startup.create_unit(self.item)
+            self.assertEqual(query.call_count, 2)
+            control.assert_called_once_with("daemon-reload")
+            self.assertEqual(startup.read_item(self.path), self.item)
+
+    def test_unit_list_collision_and_error(self):
+        """其他目录同名服务和完整列表查询失败都必须阻止创建。"""
+        with (
+            patch.object(ui, "service_info", return_value=self.missing),
+            patch("subprocess.run") as query, patch.object(ui, "control_service") as control,
+        ):
+            query.return_value = subprocess.CompletedProcess([], 0, f"  {self.item.unit}  disabled\n")
+            with self.assertRaisesRegex(ValueError, "同名服务"):
+                startup.create_unit(self.item)
+            query.return_value = subprocess.CompletedProcess([], 1, "")
+            with self.assertRaisesRegex(OSError, "systemctl 失败"):
+                startup.create_unit(self.item)
+            control.assert_not_called()
+            self.assertFalse(self.path.exists())
+
     def test_creation_and_collision(self):
         """只发布新文件，已有条目、别名、其他目录的同名服务均受保护。"""
         with (
