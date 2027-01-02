@@ -93,7 +93,11 @@ class SystemMenuRenderingTests(unittest.TestCase):
         for width in WIDTHS:
             output = self.terminal(width)
             with (
-                patch.object(ui, "command", side_effect=["100 (connected)", "192.168.31.45/24", "/device"]),
+                patch.object(ui, "service_info", return_value=ACTIVE),
+                patch.object(ui, "command", side_effect=[
+                    "100 (connected)", "192.168.31.45/24", "/device",
+                    "ssid GeekForge\nchannel 6 (2437 MHz)",
+                ]),
                 patch.object(wifi, "access_points", return_value=points),
                 patch.object(wifi, "last_scan_ms", side_effect=[10, 11]),
                 patch("builtins.input", return_value="2"),
@@ -104,6 +108,8 @@ class SystemMenuRenderingTests(unittest.TestCase):
             self.assert_width(page, width)
             compact = "".join(page.split())
             self.assertEqual(compact.count(SSID), 3)
+            for label in ("GeekForge", "10.1.1.1", "跨频段", "2.4GHz", "5GHz", "36", "信道"):
+                self.assertIn(label, compact)
             for label in ("已连接", "192.168.31.45", "[1]", "[2]", "当前", "71%", "29%"):
                 self.assertIn(label, compact)
 

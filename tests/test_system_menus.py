@@ -39,6 +39,7 @@ class MenuTests(unittest.TestCase):
             redirect_stdout(io.StringIO()), patch.object(wifi, "show_status") as status,
             patch.object(wifi, "access_points", return_value=[POINT]),
             patch.object(wifi, "last_scan_ms", side_effect=[10, 20]),
+            patch.object(ui, "service_info", return_value={"ActiveState": "inactive"}),
             patch.object(ui, "command") as command,
             patch("builtins.input", side_effect=["1", "0", "3", "0", "7", "0"]),
         ):
@@ -65,7 +66,7 @@ class MenuTests(unittest.TestCase):
 
 SSID = r"中文 网络:lab\A $;#"
 BSSID = "AA:BB:CC:DD:EE:FF"
-POINT = wifi.AccessPoint(SSID, BSSID, "5G", "36", "82", True, "WPA2")
+POINT = wifi.AccessPoint(SSID, BSSID, "5G", "36", "82", True, "WPA2", 5180)
 
 
 class WifiTests(unittest.TestCase):
@@ -107,6 +108,7 @@ class WifiTests(unittest.TestCase):
         """复用已保存的 UUID，指定本次接入点而不修改绑定。"""
         saved = wifi.WifiProfile("uuid1", "配置名", SSID, "no", "")
         with (
+            patch.object(ui, "service_info", return_value={"ActiveState": "inactive"}),
             patch.object(wifi, "profiles", return_value=[saved]), patch.object(ui, "command") as command,
             patch.object(ui, "confirm", return_value=True), patch.object(ui, "read_password") as password,
             redirect_stdout(io.StringIO()),
@@ -122,6 +124,7 @@ class WifiTests(unittest.TestCase):
         secret = " abc'中文\"$!\\ # "
         output = io.StringIO()
         with (
+            patch.object(ui, "service_info", return_value={"ActiveState": "inactive"}),
             patch.object(wifi, "profiles", return_value=[]), patch.object(ui, "confirm", return_value=True),
             patch("getpass.getpass", return_value=secret), patch("subprocess.run") as execute,
             patch.object(os, "geteuid", return_value=1000, create=True), redirect_stdout(output),
@@ -149,9 +152,14 @@ class WifiTests(unittest.TestCase):
             command.side_effect = OSError("失败")
             with self.assertRaisesRegex(ValueError, "扫描失败"):
                 wifi.scan()
-            with patch.object(ui, "confirm", return_value=True):
-                with self.assertRaisesRegex(ValueError, "密码"):
-                    wifi.connect(SSID, wifi.WifiProfile("1", "配置", SSID, "no", ""))
+        with (
+            patch.object(ui, "service_info", return_value={"ActiveState": "inactive"}),
+            patch.object(ui, "confirm", return_value=True), redirect_stdout(io.StringIO()),
+            patch.object(os, "geteuid", return_value=0, create=True),
+            patch("subprocess.run", return_value=subprocess.CompletedProcess([], 4, "", "Authentication failed")),
+        ):
+            with self.assertRaisesRegex(ValueError, "密码"):
+                wifi.connect(SSID, wifi.WifiProfile("1", "配置", SSID, "no", ""))
 
     def test_delete_auto_and_disconnect(self):
         """删除和自启动使用 UUID，断开仅作用于 wlan0。"""

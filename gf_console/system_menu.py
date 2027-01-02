@@ -174,9 +174,11 @@ def select_number(prompt, count):
     return number - 1
 
 
-def confirm(prompt):
+def confirm(prompt, *, default_cancel=False):
     """明确同意后才继续可能中断连接或覆盖配置的操作。"""
     console.print(Text(prompt, WARN))
+    if default_cancel:
+        return ask("[y/N]").strip().lower() in ("y", "yes", "1")
     return choose("1 确认，0 返回", 1) == 1
 
 
@@ -230,6 +232,30 @@ def menu(title, options, groups, show_status, handle):
 # ==================== 系统命令 ====================
 
 
+def wifi_failure(code, stderr, activating):
+    """只用 nmcli 错误特征选择固定提示，不回显可能含凭据的原始输出。"""
+    message = stderr.lower()
+    if code == 8 or "networkmanager is not running" in message:
+        return "NetworkManager 未运行，请检查服务状态。"
+    if code == 3 or "timed out" in message:
+        return "网络操作超时，请刷新确认实际状态。"
+    denied = ("not authorized", "permission denied", "not permitted", "not allowed to execute")
+    if any(hint in message for hint in denied):
+        return "网络操作未获授权，请检查权限。"
+    if not activating:
+        return f"无法获取无线扫描结果（nmcli {code}）。"
+    if "secrets were required" in message or "no secrets" in message:
+        return "缺少可用的认证信息，请检查密码或已保存配置。"
+    if "authentication failed" in message or "wrong password" in message:
+        return "WiFi 认证失败，请检查密码。"
+    if "ip configuration could not be reserved" in message or "dhcp failed" in message:
+        return "获取 IP 地址失败，请检查 DHCP 或网络配置。"
+    unavailable = ("could not be found", "no suitable device", "no network with ssid")
+    if code == 10 or any(hint in message for hint in unavailable):
+        return "目标网络、配置或无线设备不可用，请重新扫描。"
+    return f"网络激活失败（nmcli {code}），请检查信号和已保存配置。"
+
+
 def command(*args, admin=False, stdin=None, timeout=30):
     """仅按参数数组执行。密码从标准输入传递，不显示命令行或原始错误。"""
     argv = list(args)
@@ -245,6 +271,10 @@ def command(*args, admin=False, stdin=None, timeout=30):
     except FileNotFoundError:
         raise OSError(f"找不到命令 {argv[0]}，请检查系统安装。") from None
     if result.returncode:
+        if args[:2] == ("nmcli", "--wait"):
+            raise OSError(wifi_failure(result.returncode, result.stderr, activating=True))
+        if args[0] == "nmcli" and ("--rescan" in args or "GENERAL.DBUS-PATH" in args):
+            raise OSError(wifi_failure(result.returncode, result.stderr, activating=False))
         if args[0] == "nmcli" and result.returncode == 3:
             raise OSError("网络操作超时，请检查信号和密码。")
         raise OSError(f"{args[0]} 失败（{result.returncode}），请检查权限及服务状态。")

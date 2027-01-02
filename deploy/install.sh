@@ -18,7 +18,7 @@ case "$source_dir/" in
     "$install_root/"*|"$config_root/"*) die "源码不能放在安装或配置目录内" ;;
 esac
 for path in pyproject.toml gf_agent/main.py gf_client/client.py \
-    gf_console/{main,system_menu,wifi,ap,startup}.py \
+    gf_console/{main,system_menu,wifi,wifi_csa,ap,startup}.py \
     configs/{default,wheel,track,turret}.ini deploy/{agent.ini,gf-agent.service}; do
     [[ -f $source_dir/$path ]] || die "缺少项目文件：$path"
 done
